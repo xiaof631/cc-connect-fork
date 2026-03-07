@@ -1160,64 +1160,348 @@ func (e *Engine) cmdProject(p Platform, msg *Message, args []string) {
 		return
 	}
 
-	// If an argument is provided, switch directly
-	if len(args) > 0 {
-		target := strings.Join(args, " ")
-		for _, proj := range projects {
-			if strings.EqualFold(proj.Name, target) {
-				e.switchProject(p, msg, switcher, proj)
-				return
-			}
-		}
-		e.reply(p, msg.ReplyCtx, fmt.Sprintf("❌ Project %q not found.", target))
+	favorites := favoriteProjects(e.agent)
+
+	if len(args) == 0 {
+		e.showFavoriteProjects(p, msg, switcher, projects, favorites)
 		return
 	}
 
-	// Show project list with buttons if supported
-	currentDir := switcher.GetWorkDir()
-	var currentName string
+	switch strings.ToLower(strings.TrimSpace(args[0])) {
+	case "more", "list":
+		page := 1
+		if len(args) > 1 {
+			if n, err := strconv.Atoi(args[1]); err == nil && n > 0 {
+				page = n
+			}
+		}
+		e.showOtherProjectsPage(p, msg, switcher, projects, favorites, page)
+		return
+	case "page":
+		page := 1
+		if len(args) > 1 {
+			if n, err := strconv.Atoi(args[1]); err == nil && n > 0 {
+				page = n
+			}
+		}
+		e.showOtherProjectsPage(p, msg, switcher, projects, favorites, page)
+		return
+	case "search":
+		if len(args) < 2 {
+			e.reply(p, msg.ReplyCtx, "Usage: /project search <keyword>")
+			return
+		}
+		e.showProjectSearch(p, msg, switcher, projects, strings.Join(args[1:], " "))
+		return
+	}
+
+	target := strings.Join(args, " ")
 	for _, proj := range projects {
-		if proj.WorkDir == currentDir {
-			currentName = proj.Name
-			break
+		if strings.EqualFold(proj.Name, target) {
+			e.switchProject(p, msg, switcher, proj)
+			return
 		}
 	}
+	e.reply(p, msg.ReplyCtx, fmt.Sprintf("❌ Project %q not found.", target))
+}
+
+func (e *Engine) showFavoriteProjects(p Platform, msg *Message, switcher ProjectSwitcher, projects, favorites []ProjectTarget) {
+	currentDir := switcher.GetWorkDir()
+	current := currentProject(projects, currentDir)
+	favorites = resolveProjectSubset(projects, favorites)
+	favorites = excludeCurrentProject(favorites, currentDir)
+	others := excludeFavoriteProjects(projects, favoriteProjects(e.agent))
+	others = excludeCurrentProject(others, currentDir)
 
 	var sb strings.Builder
-	if currentName != "" {
-		sb.WriteString(fmt.Sprintf("📁 **Current**: %s\n\n", currentName))
+	if current != nil {
+		sb.WriteString("📁 **Current**\n")
+		sb.WriteString(projectSummary(*current, 56))
+		sb.WriteString("\n\n")
 	}
-	sb.WriteString(fmt.Sprintf("**Projects** (%d)\n", len(projects)))
+	sb.WriteString(fmt.Sprintf("⭐ **Favorites** (%d)\n", len(favorites)))
+	if len(favorites) == 0 {
+		sb.WriteString("当前没有可切换的常用项目。\n")
+	} else {
+		writeProjectLines(&sb, favorites, len(favorites), 52)
+		sb.WriteString("点击按钮可直接切换。\n")
+	}
+	if len(others) > 0 {
+		sb.WriteString(fmt.Sprintf("\n🗂 **Other Projects** (%d)\n", len(others)))
+		sb.WriteString("发送 `/project more` 浏览分页列表。\n")
+		sb.WriteString("发送 `/project search <keyword>` 搜索项目。")
+	}
 
-	// Try sending with buttons
 	if bs, ok := p.(InlineButtonSender); ok {
-		var buttons [][]ButtonOption
-		for _, proj := range projects {
-			if proj.WorkDir == currentDir {
-				continue // skip current project
-			}
+		buttons := buildProjectButtons(favorites, 2)
+		if len(others) > 0 {
 			buttons = append(buttons, []ButtonOption{
-				{Text: proj.Name, Data: "/project " + proj.Name},
+				{Text: fmt.Sprintf("更多项目 (%d)", len(others)), Data: "/project more"},
 			})
 		}
 		if len(buttons) > 0 {
 			if err := bs.SendWithButtons(e.ctx, msg.ReplyCtx, sb.String(), buttons); err == nil {
 				return
 			}
-			slog.Warn("cmdProject: inline buttons failed, falling back to text")
+			slog.Warn("showFavoriteProjects: inline buttons failed, falling back to text")
 		}
 	}
 
-	// Fallback: text list
-	for _, proj := range projects {
-		marker := "  "
-		if proj.WorkDir == currentDir {
-			marker = "▶ "
-		}
-		sb.WriteString(fmt.Sprintf("%s`%s`\n", marker, proj.Name))
-	}
-	sb.WriteString("\nUsage: /project <name>")
 	e.reply(p, msg.ReplyCtx, sb.String())
+}
+
+func (e *Engine) showOtherProjectsPage(p Platform, msg *Message, switcher ProjectSwitcher, projects, favorites []ProjectTarget, page int) {
+	currentDir := switcher.GetWorkDir()
+	current := currentProject(projects, currentDir)
+	others := excludeFavoriteProjects(projects, favorites)
+	others = excludeCurrentProject(others, currentDir)
+	if len(others) == 0 {
+		e.reply(p, msg.ReplyCtx, "没有其他项目可展示。")
+		return
+	}
+
+	const pageSize = 8
+	totalPages := (len(others) + pageSize - 1) / pageSize
+	if page < 1 {
+		page = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if end > len(others) {
+		end = len(others)
+	}
+	pageItems := others[start:end]
+
+	var sb strings.Builder
+	if current != nil {
+		sb.WriteString("📁 **Current**\n")
+		sb.WriteString(projectSummary(*current, 56))
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString(fmt.Sprintf("🗂 **Other Projects** · Page %d/%d\n", page, totalPages))
+	sb.WriteString(fmt.Sprintf("显示 %d-%d / %d\n", start+1, end, len(others)))
+	writeProjectLines(&sb, pageItems, len(pageItems), 52)
+	sb.WriteString("发送 `/project` 返回常用项目。\n")
+	sb.WriteString("发送 `/project search <keyword>` 搜索项目。")
+
+	if bs, ok := p.(InlineButtonSender); ok {
+		buttons := buildProjectButtons(pageItems, 2)
+		var nav []ButtonOption
+		if page > 1 {
+			nav = append(nav, ButtonOption{Text: "上一页", Data: fmt.Sprintf("/project page %d", page-1)})
+		}
+		nav = append(nav, ButtonOption{Text: "常用项目", Data: "/project"})
+		if page < totalPages {
+			nav = append(nav, ButtonOption{Text: "下一页", Data: fmt.Sprintf("/project page %d", page+1)})
+		}
+		if len(nav) > 0 {
+			buttons = append(buttons, nav)
+		}
+		if err := bs.SendWithButtons(e.ctx, msg.ReplyCtx, sb.String(), buttons); err == nil {
+			return
+		}
+		slog.Warn("showOtherProjectsPage: inline buttons failed, falling back to text")
+	}
+
+	e.reply(p, msg.ReplyCtx, sb.String())
+}
+
+func (e *Engine) showProjectSearch(p Platform, msg *Message, switcher ProjectSwitcher, projects []ProjectTarget, query string) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		e.reply(p, msg.ReplyCtx, "Usage: /project search <keyword>")
+		return
+	}
+
+	currentDir := switcher.GetWorkDir()
+	current := currentProject(projects, currentDir)
+	var matches []ProjectTarget
+	q := strings.ToLower(query)
+	for _, proj := range projects {
+		if proj.WorkDir == currentDir {
+			continue
+		}
+		if strings.Contains(strings.ToLower(proj.Name), q) || strings.Contains(strings.ToLower(proj.WorkDir), q) {
+			matches = append(matches, proj)
+		}
+	}
+
+	if len(matches) == 0 {
+		e.reply(p, msg.ReplyCtx, fmt.Sprintf("未找到匹配项目：`%s`", query))
+		return
+	}
+
+	const maxSearchResults = 12
+	displayItems := matches
+	if len(displayItems) > maxSearchResults {
+		displayItems = displayItems[:maxSearchResults]
+	}
+
+	var sb strings.Builder
+	if current != nil {
+		sb.WriteString("📁 **Current**\n")
+		sb.WriteString(projectSummary(*current, 56))
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString(fmt.Sprintf("🔎 **Search**: `%s`\n", query))
+	sb.WriteString(fmt.Sprintf("匹配 %d 个项目", len(matches)))
+	if len(matches) > maxSearchResults {
+		sb.WriteString(fmt.Sprintf("，当前显示前 %d 个。", maxSearchResults))
+	}
+	sb.WriteString("\n")
+	writeProjectLines(&sb, displayItems, len(displayItems), 52)
+
+	if bs, ok := p.(InlineButtonSender); ok {
+		buttons := buildProjectButtons(displayItems, 2)
+		buttons = append(buttons, []ButtonOption{{Text: "常用项目", Data: "/project"}})
+		if err := bs.SendWithButtons(e.ctx, msg.ReplyCtx, sb.String(), buttons); err == nil {
+			return
+		}
+		slog.Warn("showProjectSearch: inline buttons failed, falling back to text")
+	}
+
+	e.reply(p, msg.ReplyCtx, sb.String())
+}
+
+func favoriteProjects(agent Agent) []ProjectTarget {
+	if provider, ok := agent.(ProjectCatalogProvider); ok {
+		return provider.FavoriteProjects()
+	}
+	return nil
+}
+
+func currentProject(projects []ProjectTarget, currentDir string) *ProjectTarget {
+	for _, proj := range projects {
+		if sameProjectDir(proj.WorkDir, currentDir) {
+			project := proj
+			return &project
+		}
+	}
+	return nil
+}
+
+func resolveProjectSubset(all, subset []ProjectTarget) []ProjectTarget {
+	byDir := make(map[string]ProjectTarget, len(all))
+	for _, proj := range all {
+		byDir[normalizedProjectDir(proj.WorkDir)] = proj
+	}
+
+	result := make([]ProjectTarget, 0, len(subset))
+	seen := make(map[string]bool, len(subset))
+	for _, proj := range subset {
+		key := normalizedProjectDir(proj.WorkDir)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if resolved, ok := byDir[key]; ok {
+			result = append(result, resolved)
+		} else {
+			result = append(result, proj)
+		}
+	}
+	return result
+}
+
+func excludeFavoriteProjects(all, favorites []ProjectTarget) []ProjectTarget {
+	favoriteSet := make(map[string]bool, len(favorites))
+	for _, proj := range favorites {
+		favoriteSet[normalizedProjectDir(proj.WorkDir)] = true
+	}
+	result := make([]ProjectTarget, 0, len(all))
+	for _, proj := range all {
+		if !favoriteSet[normalizedProjectDir(proj.WorkDir)] {
+			result = append(result, proj)
+		}
+	}
+	return result
+}
+
+func excludeCurrentProject(projects []ProjectTarget, currentDir string) []ProjectTarget {
+	result := make([]ProjectTarget, 0, len(projects))
+	for _, proj := range projects {
+		if !sameProjectDir(proj.WorkDir, currentDir) {
+			result = append(result, proj)
+		}
+	}
+	return result
+}
+
+func buildProjectButtons(projects []ProjectTarget, columns int) [][]ButtonOption {
+	if columns < 1 {
+		columns = 1
+	}
+	var buttons [][]ButtonOption
+	var row []ButtonOption
+	for _, proj := range projects {
+		row = append(row, ButtonOption{
+			Text: projectButtonLabel(proj),
+			Data: "/project " + proj.Name,
+		})
+		if len(row) == columns {
+			buttons = append(buttons, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		buttons = append(buttons, row)
+	}
+	return buttons
+}
+
+func writeProjectLines(sb *strings.Builder, projects []ProjectTarget, limit, pathMaxRunes int) {
+	if limit <= 0 || limit > len(projects) {
+		limit = len(projects)
+	}
+	for i := 0; i < limit; i++ {
+		sb.WriteString("- ")
+		sb.WriteString(projectSummary(projects[i], pathMaxRunes))
+		sb.WriteString("\n")
+	}
+}
+
+func projectSummary(proj ProjectTarget, pathMaxRunes int) string {
+	if proj.WorkDir == "" {
+		return fmt.Sprintf("`%s`", proj.Name)
+	}
+	return fmt.Sprintf("`%s` · `%s`", proj.Name, truncateMiddleRunes(proj.WorkDir, pathMaxRunes))
+}
+
+func projectButtonLabel(proj ProjectTarget) string {
+	return truncateMiddleRunes(proj.Name, 24)
+}
+
+func truncateMiddleRunes(label string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return label
+	}
+	runes := []rune(label)
+	if len(runes) <= maxRunes {
+		return label
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	head := (maxRunes - 1) / 2
+	tail := maxRunes - 1 - head
+	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
+}
+
+func sameProjectDir(a, b string) bool {
+	return normalizedProjectDir(a) == normalizedProjectDir(b)
+}
+
+func normalizedProjectDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(dir)
 }
 
 func (e *Engine) switchProject(p Platform, msg *Message, switcher ProjectSwitcher, proj ProjectTarget) {

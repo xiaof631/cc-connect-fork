@@ -184,6 +184,12 @@ type ProjectSwitcher interface {
 	ListProjects() []ProjectTarget
 }
 
+// ProjectCatalogProvider is an optional interface for agents that distinguish
+// explicitly configured "favorite" targets from discovered projects.
+type ProjectCatalogProvider interface {
+	FavoriteProjects() []ProjectTarget
+}
+
 // ProjectTarget describes a switchable project directory.
 type ProjectTarget struct {
 	Name    string // display name, e.g. "iOS/Flux"

@@ -120,6 +120,14 @@ func (a *Agent) SetTargets(targets []core.ProjectTarget) {
 	a.targets = targets
 }
 
+func (a *Agent) FavoriteProjects() []core.ProjectTarget {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	result := make([]core.ProjectTarget, len(a.targets))
+	copy(result, a.targets)
+	return result
+}
+
 func (a *Agent) ListProjects() []core.ProjectTarget {
 	a.mu.Lock()
 	configTargets := a.targets
