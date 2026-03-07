@@ -673,6 +673,8 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) {
 		e.cmdMemory(p, msg, args)
 	case "/cron":
 		e.cmdCron(p, msg, args)
+	case "/project":
+		e.cmdProject(p, msg, args)
 	case "/compress", "/compact":
 		e.cmdCompress(p, msg)
 	case "/stop":
@@ -739,6 +741,39 @@ func (e *Engine) cmdList(p Platform, msg *Message) {
 	if len(agentSessions) > limit {
 		sb.WriteString(fmt.Sprintf(e.i18n.T(MsgListMore), len(agentSessions)-limit))
 	}
+
+	// If platform supports inline buttons, send session list with switch buttons
+	if bs, ok := p.(InlineButtonSender); ok {
+		var buttons [][]ButtonOption
+		for i := 0; i < limit; i++ {
+			s := agentSessions[i]
+			if s.ID == activeAgentID {
+				continue // skip current active session
+			}
+			shortID := s.ID
+			if len(shortID) > 12 {
+				shortID = shortID[:12]
+			}
+			summary := s.Summary
+			if summary == "" {
+				summary = "(empty)"
+			}
+			label := fmt.Sprintf("%s · %s", shortID, summary)
+			if len(label) > 40 {
+				label = label[:40] + "…"
+			}
+			buttons = append(buttons, []ButtonOption{
+				{Text: label, Data: "/switch " + s.ID},
+			})
+		}
+		if len(buttons) > 0 {
+			if err := bs.SendWithButtons(e.ctx, msg.ReplyCtx, sb.String(), buttons); err == nil {
+				return
+			}
+			slog.Warn("cmdList: inline buttons failed, falling back to text")
+		}
+	}
+
 	sb.WriteString(e.i18n.T(MsgListSwitchHint))
 	e.reply(p, msg.ReplyCtx, sb.String())
 }
@@ -1100,6 +1135,96 @@ func (e *Engine) cmdMode(p Platform, msg *Message, args []string) {
 		}
 	}
 	e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgModeChanged), displayName))
+}
+
+func (e *Engine) cmdProject(p Platform, msg *Message, args []string) {
+	switcher, ok := e.agent.(ProjectSwitcher)
+	if !ok {
+		e.reply(p, msg.ReplyCtx, "❌ This agent does not support project switching.")
+		return
+	}
+
+	projects := switcher.ListProjects()
+	if len(projects) == 0 {
+		e.reply(p, msg.ReplyCtx, "❌ No projects found. Set `base_dir` in agent options.")
+		return
+	}
+
+	// If an argument is provided, switch directly
+	if len(args) > 0 {
+		target := strings.Join(args, " ")
+		for _, proj := range projects {
+			if strings.EqualFold(proj.Name, target) {
+				e.switchProject(p, msg, switcher, proj)
+				return
+			}
+		}
+		e.reply(p, msg.ReplyCtx, fmt.Sprintf("❌ Project %q not found.", target))
+		return
+	}
+
+	// Show project list with buttons if supported
+	currentDir := switcher.GetWorkDir()
+	var currentName string
+	for _, proj := range projects {
+		if proj.WorkDir == currentDir {
+			currentName = proj.Name
+			break
+		}
+	}
+
+	var sb strings.Builder
+	if currentName != "" {
+		sb.WriteString(fmt.Sprintf("📁 **Current**: %s\n\n", currentName))
+	}
+	sb.WriteString(fmt.Sprintf("**Projects** (%d)\n", len(projects)))
+
+	// Try sending with buttons
+	if bs, ok := p.(InlineButtonSender); ok {
+		var buttons [][]ButtonOption
+		for _, proj := range projects {
+			if proj.WorkDir == currentDir {
+				continue // skip current project
+			}
+			buttons = append(buttons, []ButtonOption{
+				{Text: proj.Name, Data: "/project " + proj.Name},
+			})
+		}
+		if len(buttons) > 0 {
+			if err := bs.SendWithButtons(e.ctx, msg.ReplyCtx, sb.String(), buttons); err == nil {
+				return
+			}
+			slog.Warn("cmdProject: inline buttons failed, falling back to text")
+		}
+	}
+
+	// Fallback: text list
+	for _, proj := range projects {
+		marker := "  "
+		if proj.WorkDir == currentDir {
+			marker = "▶ "
+		}
+		sb.WriteString(fmt.Sprintf("%s`%s`\n", marker, proj.Name))
+	}
+	sb.WriteString("\nUsage: /project <name>")
+	e.reply(p, msg.ReplyCtx, sb.String())
+}
+
+func (e *Engine) switchProject(p Platform, msg *Message, switcher ProjectSwitcher, proj ProjectTarget) {
+	// Clean up current interactive state
+	e.cleanupInteractiveState(msg.SessionKey)
+
+	// Switch work directory
+	switcher.SetWorkDir(proj.WorkDir)
+
+	// Reset session so next message starts fresh in the new project
+	session := e.sessions.GetOrCreateActive(msg.SessionKey)
+	session.AgentSessionID = ""
+	session.Name = proj.Name
+	session.ClearHistory()
+	e.sessions.Save()
+
+	e.reply(p, msg.ReplyCtx, fmt.Sprintf("✅ Switched to project: **%s**\n📂 %s", proj.Name, proj.WorkDir))
 }
 
 func (e *Engine) cmdQuiet(p Platform, msg *Message) {

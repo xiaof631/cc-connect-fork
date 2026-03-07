@@ -13,6 +13,7 @@ import (
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 )
@@ -84,6 +85,13 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 		}).
 		OnP2MessageReactionCreatedV1(func(ctx context.Context, event *larkim.P2MessageReactionCreatedV1) error {
 			return nil // ignore reaction events (triggered by our own addReaction)
+		}).
+		OnP2CardActionTrigger(func(ctx context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+			slog.Debug("feishu: card action received", "app_id", p.appID)
+			p.onCardAction(event)
+			return &callback.CardActionTriggerResponse{
+				Toast: &callback.Toast{Type: "info", Content: "OK"},
+			}, nil
 		})
 
 	p.wsClient = larkws.NewClient(p.appID, p.appSecret,
@@ -441,4 +449,115 @@ func (p *Platform) Stop() error {
 		p.cancel()
 	}
 	return nil
+}
+
+// onCardAction handles interactive card button clicks.
+func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) {
+	if event.Event == nil || event.Event.Action == nil || event.Event.Operator == nil {
+		return
+	}
+
+	userID := event.Event.Operator.OpenID
+	if !core.AllowList(p.allowFrom, userID) {
+		slog.Debug("feishu: card action from unauthorized user", "user", userID)
+		return
+	}
+
+	chatID := ""
+	if event.Event.Context != nil {
+		chatID = event.Event.Context.OpenChatID
+	}
+
+	// Extract callback data from button value
+	value := event.Event.Action.Value
+	data, _ := value["data"].(string)
+	if data == "" {
+		return
+	}
+
+	slog.Debug("feishu: card action", "user", userID, "data", data, "chat", chatID)
+
+	sessionKey := fmt.Sprintf("feishu:%s:%s", chatID, userID)
+	rctx := replyContext{chatID: chatID}
+
+	// Route as a regular text message to the engine
+	p.handler(p, &core.Message{
+		SessionKey: sessionKey, Platform: "feishu",
+		UserID: userID, UserName: "",
+		Content: data, ReplyCtx: rctx,
+	})
+}
+
+// SendWithButtons sends an interactive card with action buttons.
+func (p *Platform) SendWithButtons(ctx context.Context, rctx any, content string, buttons [][]core.ButtonOption) error {
+	rc, ok := rctx.(replyContext)
+	if !ok {
+		return fmt.Errorf("feishu: invalid reply context type %T", rctx)
+	}
+
+	if rc.chatID == "" {
+		return fmt.Errorf("feishu: chatID is empty, cannot send card")
+	}
+
+	cardJSON := buildCardWithButtons(content, buttons)
+
+	resp, err := p.client.Im.Message.Create(ctx, larkim.NewCreateMessageReqBuilder().
+		ReceiveIdType(larkim.ReceiveIdTypeChatId).
+		Body(larkim.NewCreateMessageReqBodyBuilder().
+			ReceiveId(rc.chatID).
+			MsgType(larkim.MsgTypeInteractive).
+			Content(cardJSON).
+			Build()).
+		Build())
+	if err != nil {
+		return fmt.Errorf("feishu: sendWithButtons api call: %w", err)
+	}
+	if !resp.Success() {
+		return fmt.Errorf("feishu: sendWithButtons failed code=%d msg=%s", resp.Code, resp.Msg)
+	}
+	return nil
+}
+
+// buildCardWithButtons creates a Feishu interactive card JSON with text content and action buttons.
+func buildCardWithButtons(content string, buttons [][]core.ButtonOption) string {
+	elements := []any{
+		map[string]any{
+			"tag": "div",
+			"text": map[string]any{
+				"tag":     "lark_md",
+				"content": adaptMarkdown(content),
+			},
+		},
+	}
+
+	// Add button rows
+	for _, row := range buttons {
+		var actions []any
+		for _, btn := range row {
+			actions = append(actions, map[string]any{
+				"tag":  "button",
+				"type": "primary",
+				"text": map[string]any{
+					"tag":     "plain_text",
+					"content": btn.Text,
+				},
+				"value": map[string]any{
+					"data": btn.Data,
+				},
+			})
+		}
+		elements = append(elements, map[string]any{
+			"tag":     "action",
+			"actions": actions,
+		})
+	}
+
+	card := map[string]any{
+		"config": map[string]any{
+			"wide_screen_mode": true,
+		},
+		"elements": elements,
+	}
+	b, _ := json.Marshal(card)
+	return string(b)
 }

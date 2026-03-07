@@ -101,6 +101,15 @@ func main() {
 			os.Exit(1)
 		}
 
+		// Wire project targets if the agent supports it
+		if ps, ok := agent.(core.ProjectSwitcher); ok && len(proj.Agent.Targets) > 0 {
+			targets := make([]core.ProjectTarget, len(proj.Agent.Targets))
+			for i, t := range proj.Agent.Targets {
+				targets[i] = core.ProjectTarget{Name: t.Name, WorkDir: t.WorkDir}
+			}
+			ps.SetTargets(targets)
+		}
+
 		// Wire providers if the agent supports it
 		if ps, ok := agent.(core.ProviderSwitcher); ok && len(proj.Agent.Providers) > 0 {
 			providers := make([]core.ProviderConfig, len(proj.Agent.Providers))

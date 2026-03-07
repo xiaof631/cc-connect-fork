@@ -53,6 +53,13 @@ type AgentConfig struct {
 	Type      string           `toml:"type"`
 	Options   map[string]any   `toml:"options"`
 	Providers []ProviderConfig `toml:"providers"`
+	Targets   []TargetConfig   `toml:"targets"`
+}
+
+// TargetConfig defines a switchable project directory for the /project command.
+type TargetConfig struct {
+	Name    string `toml:"name"`
+	WorkDir string `toml:"work_dir"`
 }
 
 type ProviderConfig struct {

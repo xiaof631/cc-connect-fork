@@ -172,6 +172,24 @@ type ContextCompressor interface {
 	CompressCommand() string
 }
 
+// ProjectSwitcher is an optional interface for agents that support switching
+// between multiple project directories at runtime.
+type ProjectSwitcher interface {
+	SetWorkDir(dir string)
+	GetWorkDir() string
+	// SetTargets sets explicitly configured project targets (from config file).
+	SetTargets(targets []ProjectTarget)
+	// ListProjects returns available projects. Configured targets take priority,
+	// then base_dir scan results are appended (excluding duplicates).
+	ListProjects() []ProjectTarget
+}
+
+// ProjectTarget describes a switchable project directory.
+type ProjectTarget struct {
+	Name    string // display name, e.g. "iOS/Flux"
+	WorkDir string // absolute path
+}
+
 // ModeSwitcher is an optional interface for agents that support runtime permission mode switching.
 type ModeSwitcher interface {
 	SetMode(mode string)
