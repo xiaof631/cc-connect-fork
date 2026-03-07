@@ -844,6 +844,15 @@ func (e *Engine) cmdStatus(p Platform, msg *Message) {
 	// Uptime
 	uptimeStr := formatDurationI18n(time.Since(e.startedAt), e.i18n.CurrentLang())
 
+	// Version
+	versionStr := ""
+	if VersionInfo != "" {
+		firstLine := strings.TrimSpace(strings.SplitN(VersionInfo, "\n", 2)[0])
+		if firstLine != "" {
+			versionStr = e.i18n.Tf(MsgStatusVersion, firstLine)
+		}
+	}
+
 	// Language
 	cur := e.i18n.CurrentLang()
 	langStr := fmt.Sprintf("%s (%s)", string(cur), langDisplayName(cur))
@@ -880,6 +889,7 @@ func (e *Engine) cmdStatus(p Platform, msg *Message) {
 		e.name,
 		e.agent.Name(),
 		platformStr,
+		versionStr,
 		uptimeStr,
 		langStr,
 		modeStr,

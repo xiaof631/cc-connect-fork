@@ -187,6 +187,7 @@ const (
 	MsgCronDisabled     MsgKey = "cron_disabled"
 
 	MsgStatusTitle MsgKey = "status_title"
+	MsgStatusVersion MsgKey = "status_version"
 
 	MsgModelCurrent      MsgKey = "model_current"
 	MsgModelChanged      MsgKey = "model_changed"
@@ -780,43 +781,55 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "⏸ スケジュールタスク `%s` を無効にしました。",
 		LangSpanish:            "⏸ Tarea programada `%s` deshabilitada.",
 	},
-	MsgStatusTitle: {
-		LangEnglish: "cc-connect Status\n\n" +
-			"Project: %s\n" +
-			"Agent: %s\n" +
-			"Platforms: %s\n" +
-			"Uptime: %s\n" +
-			"Language: %s\n" +
-			"%s" + "%s" + "%s",
-		LangChinese: "cc-connect 状态\n\n" +
-			"项目: %s\n" +
-			"Agent: %s\n" +
-			"平台: %s\n" +
-			"运行时间: %s\n" +
-			"语言: %s\n" +
-			"%s" + "%s" + "%s",
-		LangTraditionalChinese: "cc-connect 狀態\n\n" +
-			"項目: %s\n" +
-			"Agent: %s\n" +
-			"平台: %s\n" +
-			"運行時間: %s\n" +
-			"語言: %s\n" +
-			"%s" + "%s" + "%s",
-		LangJapanese: "cc-connect ステータス\n\n" +
-			"プロジェクト: %s\n" +
-			"エージェント: %s\n" +
-			"プラットフォーム: %s\n" +
-			"稼働時間: %s\n" +
-			"言語: %s\n" +
-			"%s" + "%s" + "%s",
-		LangSpanish: "Estado de cc-connect\n\n" +
-			"Proyecto: %s\n" +
-			"Agente: %s\n" +
-			"Plataformas: %s\n" +
-			"Tiempo activo: %s\n" +
-			"Idioma: %s\n" +
-			"%s" + "%s" + "%s",
-	},
+		MsgStatusTitle: {
+			LangEnglish: "cc-connect Status\n\n" +
+				"Project: %s\n" +
+				"Agent: %s\n" +
+				"Platforms: %s\n" +
+				"%s" +
+				"Uptime: %s\n" +
+				"Language: %s\n" +
+				"%s" + "%s" + "%s",
+			LangChinese: "cc-connect 状态\n\n" +
+				"项目: %s\n" +
+				"Agent: %s\n" +
+				"平台: %s\n" +
+				"%s" +
+				"运行时间: %s\n" +
+				"语言: %s\n" +
+				"%s" + "%s" + "%s",
+			LangTraditionalChinese: "cc-connect 狀態\n\n" +
+				"項目: %s\n" +
+				"Agent: %s\n" +
+				"平台: %s\n" +
+				"%s" +
+				"運行時間: %s\n" +
+				"語言: %s\n" +
+				"%s" + "%s" + "%s",
+			LangJapanese: "cc-connect ステータス\n\n" +
+				"プロジェクト: %s\n" +
+				"エージェント: %s\n" +
+				"プラットフォーム: %s\n" +
+				"%s" +
+				"稼働時間: %s\n" +
+				"言語: %s\n" +
+				"%s" + "%s" + "%s",
+			LangSpanish: "Estado de cc-connect\n\n" +
+				"Proyecto: %s\n" +
+				"Agente: %s\n" +
+				"Plataformas: %s\n" +
+				"%s" +
+				"Tiempo activo: %s\n" +
+				"Idioma: %s\n" +
+				"%s" + "%s" + "%s",
+		},
+		MsgStatusVersion: {
+			LangEnglish:            "Version: %s\n",
+			LangChinese:            "版本: %s\n",
+			LangTraditionalChinese: "版本: %s\n",
+			LangJapanese:           "バージョン: %s\n",
+			LangSpanish:            "Versión: %s\n",
+		},
 	MsgModelCurrent: {
 		LangEnglish:            "Current model: %s",
 		LangChinese:            "当前模型: %s",

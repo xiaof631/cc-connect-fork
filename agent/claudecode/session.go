@@ -32,6 +32,7 @@ type claudeSession struct {
 	events      chan core.Event
 	sessionID   atomic.Value // stores string
 	autoApprove bool         // auto mode: approve all permission requests
+	closing     atomic.Bool
 	workDir     string
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -76,6 +77,7 @@ func newClaudeSession(ctx context.Context, workDir, model, sessionID, mode strin
 	if len(extraEnv) > 0 {
 		env = core.MergeEnv(env, extraEnv)
 	}
+	env = ensureNodeInPath(env)
 	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
@@ -120,6 +122,11 @@ func (cs *claudeSession) readLoop(stdout io.ReadCloser, stderrBuf *bytes.Buffer)
 	defer func() {
 		cs.alive.Store(false)
 		if err := cs.cmd.Wait(); err != nil {
+			if cs.closing.Load() || cs.ctx.Err() == context.Canceled {
+				close(cs.events)
+				close(cs.done)
+				return
+			}
 			stderrMsg := strings.TrimSpace(stderrBuf.String())
 			if stderrMsg != "" {
 				slog.Error("claudeSession: process failed", "error", err, "stderr", stderrMsg)
@@ -440,9 +447,86 @@ func (cs *claudeSession) Alive() bool {
 }
 
 func (cs *claudeSession) Close() error {
+	cs.closing.Store(true)
 	cs.cancel()
 	<-cs.done
 	return nil
+}
+
+func ensureNodeInPath(env []string) []string {
+	pathValue := envValue(env, "PATH")
+	if hasExecutableInPath("node", pathValue) {
+		return env
+	}
+
+	dirs := filepath.SplitList(pathValue)
+	seen := make(map[string]bool, len(dirs))
+	normalized := make([]string, 0, len(dirs)+4)
+	addDir := func(dir string) {
+		if dir == "" || seen[dir] {
+			return
+		}
+		seen[dir] = true
+		normalized = append(normalized, dir)
+	}
+
+	for _, dir := range dirs {
+		addDir(dir)
+	}
+
+	if claudePath, err := exec.LookPath("claude"); err == nil {
+		addDir(filepath.Dir(claudePath))
+	}
+
+	for _, dir := range commonNodeDirs() {
+		if hasExecutableInPath("node", dir) {
+			addDir(dir)
+		}
+	}
+
+	return core.MergeEnv(env, []string{"PATH=" + strings.Join(normalized, string(filepath.ListSeparator))})
+}
+
+func envValue(env []string, key string) string {
+	prefix := key + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return strings.TrimPrefix(entry, prefix)
+		}
+	}
+	return ""
+}
+
+func hasExecutableInPath(name, pathValue string) bool {
+	for _, dir := range filepath.SplitList(pathValue) {
+		if dir == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func commonNodeDirs() []string {
+	dirs := []string{
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+	}
+
+	if homeDir, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs,
+			filepath.Join(homeDir, ".npm-global", "bin"),
+			filepath.Join(homeDir, ".local", "bin"),
+			filepath.Join(homeDir, "bin"),
+			filepath.Join(homeDir, ".volta", "bin"),
+		)
+	}
+
+	return dirs
 }
 
 // filterEnv returns a copy of env with entries matching the given key removed.
