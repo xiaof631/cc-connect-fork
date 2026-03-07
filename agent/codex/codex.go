@@ -29,6 +29,8 @@ func init() {
 //   - "yolo":      --dangerously-bypass-approvals-and-sandbox
 type Agent struct {
 	workDir    string
+	baseDir    string
+	targets    []core.ProjectTarget
 	model      string
 	mode       string // "suggest" | "auto-edit" | "full-auto" | "yolo"
 	providers  []core.ProviderConfig
@@ -45,6 +47,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	model, _ := opts["model"].(string)
 	mode, _ := opts["mode"].(string)
 	mode = normalizeMode(mode)
+	baseDir, _ := opts["base_dir"].(string)
 
 	if _, err := exec.LookPath("codex"); err != nil {
 		return nil, fmt.Errorf("codex: 'codex' CLI not found in PATH, install with: npm install -g @openai/codex")
@@ -52,6 +55,7 @@ func New(opts map[string]any) (core.Agent, error) {
 
 	return &Agent{
 		workDir:   workDir,
+		baseDir:   baseDir,
 		model:     model,
 		mode:      mode,
 		activeIdx: -1,
@@ -78,6 +82,34 @@ func (a *Agent) SetModel(model string) {
 	defer a.mu.Unlock()
 	a.model = model
 	slog.Info("codex: model changed", "model", model)
+}
+
+func (a *Agent) SetWorkDir(dir string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.workDir = dir
+	slog.Info("codex: work_dir changed", "work_dir", dir)
+}
+
+func (a *Agent) GetWorkDir() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.workDir
+}
+
+func (a *Agent) SetTargets(targets []core.ProjectTarget) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.targets = targets
+}
+
+func (a *Agent) ListProjects() []core.ProjectTarget {
+	a.mu.Lock()
+	configTargets := a.targets
+	baseDir := a.baseDir
+	a.mu.Unlock()
+
+	return core.ResolveProjectTargets(configTargets, baseDir)
 }
 
 func (a *Agent) GetModel() string {
