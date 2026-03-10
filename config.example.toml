@@ -392,6 +392,44 @@ app_secret = "your-feishu-app-secret"
 # [projects.platforms.options]
 # token = "your-telegram-bot-token"
 
+# =============================================================================
+# Project: Using iFlow agent / 项目：使用 iFlow agent (uncomment to enable / 取消注释以启用)
+# =============================================================================
+# Requires: npm install -g @iflow-ai/iflow-cli
+# 需要安装：npm install -g @iflow-ai/iflow-cli
+# iFlow uses --experimental-acp (WebSocket ACP) for programmatic integration.
+# iFlow 通过 --experimental-acp (WebSocket ACP) 进行程序化集成。
+#
+# Authentication: iFlow CLI has built-in login (Sign in with ChatGPT or API key).
+# 认证：iFlow CLI 自带登录（ChatGPT 登录或 API Key）。
+#
+# [[projects]]
+# name = "my-iflow-project"
+#
+# [projects.agent]
+# type = "iflow"
+#
+# [projects.agent.options]
+# work_dir = "/path/to/project"
+# mode = "default"  # "default" | "autoEdit" | "yolo" | "plan"
+#
+# Mode options / 模式说明:
+# - "default":  ask permission for every action / 每次操作都需确认
+# - "autoEdit": auto-approve edits, ask for shell / 自动允许编辑，Shell 需确认
+# - "yolo":     auto-approve all actions / 全部自动通过
+# - "plan":     plan only, no execution / 只规划不执行
+#
+# # Optional: specify a model / 可选：指定模型
+# # model = "kimi-k2"
+# # cmd = "iflow"   # CLI binary name (default: "iflow")
+#
+# [[projects.platforms]]
+# type = "feishu"
+#
+# [projects.platforms.options]
+# app_id = "your-feishu-app-id"
+# app_secret = "your-feishu-app-secret"
+
 # QQ (via NapCat / OneBot v11) (uncomment to enable / 取消注释以启用)
 # Requires a OneBot v11 implementation running alongside your QQ client:
 # 需要一个 OneBot v11 实现配合 QQ 客户端运行：

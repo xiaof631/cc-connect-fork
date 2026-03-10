@@ -48,6 +48,7 @@ cc-connect bridges AI coding assistants running on your dev machine to the messa
 | Agent | Codex (OpenAI) | ✅ Supported |
 | Agent | Cursor Agent | ✅ Supported |
 | Agent | Gemini CLI (Google) | ✅ Supported |
+| Agent | iFlow CLI (心流) | ✅ Supported (ACP) |
 | Agent | Crush / OpenCode | 🔜 Planned |
 | Agent | Goose (Block) | 🔜 Planned |
 | Agent | Aider | 🔜 Planned |
@@ -79,7 +80,8 @@ cc-connect bridges AI coding assistants running on your dev machine to the messa
 - **Claude Code**: [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) installed and configured, OR
 - **Codex**: [Codex CLI](https://github.com/openai/codex) installed (`npm install -g @openai/codex`), OR
 - **Cursor Agent**: [Cursor Agent CLI](https://docs.cursor.com/agent) installed (`agent --version` to verify), OR
-- **Gemini CLI**: [Gemini CLI](https://github.com/google-gemini/gemini-cli) installed (`npm install -g @google/gemini-cli`)
+- **Gemini CLI**: [Gemini CLI](https://github.com/google-gemini/gemini-cli) installed (`npm install -g @google/gemini-cli`), OR
+- **iFlow CLI**: [iFlow CLI](https://github.com/iflow-ai/iflow-cli) installed (`npm install -g @iflow-ai/iflow-cli`)
 
 ### Install & Configure via AI Agent (Recommended)
 

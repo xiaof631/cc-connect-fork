@@ -53,6 +53,7 @@ cc-connect 把运行在你开发机上的 AI 编程助手桥接到你日常使�
 | Agent | Codex (OpenAI) | ✅ 已支持 |
 | Agent | Cursor Agent | ✅ 已支持 |
 | Agent | Gemini CLI (Google) | ✅ 已支持 |
+| Agent | iFlow CLI (心流) | ✅ 已支持 (ACP) |
 | Agent | Crush / OpenCode | 🔜 计划中 |
 | Agent | Goose (Block) | 🔜 计划中 |
 | Agent | Aider | 🔜 计划中 |
@@ -84,7 +85,8 @@ cc-connect 把运行在你开发机上的 AI 编程助手桥接到你日常使�
 - **Claude Code**: [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) 已安装并配置，或
 - **Codex**: [Codex CLI](https://github.com/openai/codex) 已安装（`npm install -g @openai/codex`），或
 - **Cursor Agent**: [Cursor Agent CLI](https://docs.cursor.com/agent) 已安装（`agent --version` 验证），或
-- **Gemini CLI**: [Gemini CLI](https://github.com/google-gemini/gemini-cli) 已安装（`npm install -g @google/gemini-cli`）
+- **Gemini CLI**: [Gemini CLI](https://github.com/google-gemini/gemini-cli) 已安装（`npm install -g @google/gemini-cli`），或
+- **iFlow CLI**: [iFlow CLI](https://github.com/iflow-ai/iflow-cli) 已安装（`npm install -g @iflow-ai/iflow-cli`）
 
 ### 通过 AI Agent 安装配置（推荐）
 
