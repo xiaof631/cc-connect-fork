@@ -93,7 +93,7 @@ func scanBaseDir(baseDir string) []ProjectTarget {
 }
 
 func isProjectDir(dir string) bool {
-	dirMarkers := []string{".git", ".claude", ".codex", ".cursor", ".gemini"}
+	dirMarkers := []string{".git", ".claude", ".codex", ".cursor", ".gemini", ".iflow"}
 	for _, marker := range dirMarkers {
 		if info, err := os.Stat(filepath.Join(dir, marker)); err == nil && info.IsDir() {
 			return true

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"regexp"
 	"strings"
 
 	"github.com/chenhg5/cc-connect/core"
@@ -37,6 +38,8 @@ type Platform struct {
 	handler       core.MessageHandler
 	cancel        context.CancelFunc
 }
+
+var feishuAtTagPattern = regexp.MustCompile(`(?is)<at\b[^>]*>.*?</at>`)
 
 func New(opts map[string]any) (core.Platform, error) {
 	appID, _ := opts["app_id"].(string)
@@ -185,7 +188,7 @@ func (p *Platform) onMessage(event *larkim.P2MessageReceiveV1) error {
 		p.handler(p, &core.Message{
 			SessionKey: sessionKey, Platform: "feishu",
 			UserID: userID, UserName: userName,
-			Content: textBody.Text, ReplyCtx: rctx,
+			Content: sanitizeIncomingText(textBody.Text), ReplyCtx: rctx,
 		})
 
 	case "image":
@@ -204,7 +207,7 @@ func (p *Platform) onMessage(event *larkim.P2MessageReceiveV1) error {
 		p.handler(p, &core.Message{
 			SessionKey: sessionKey, Platform: "feishu",
 			UserID: userID, UserName: userName,
-			Images:  []core.ImageAttachment{{MimeType: mimeType, Data: imgData}},
+			Images:   []core.ImageAttachment{{MimeType: mimeType, Data: imgData}},
 			ReplyCtx: rctx,
 		})
 
@@ -242,10 +245,24 @@ func (p *Platform) onMessage(event *larkim.P2MessageReceiveV1) error {
 	return nil
 }
 
+func sanitizeIncomingText(s string) string {
+	s = feishuAtTagPattern.ReplaceAllString(s, "")
+	s = strings.NewReplacer(
+		"\u200b", "",
+		"\u200c", "",
+		"\u200d", "",
+		"\ufeff", "",
+	).Replace(s)
+	return strings.TrimSpace(s)
+}
+
 func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 	rc, ok := rctx.(replyContext)
 	if !ok {
 		return fmt.Errorf("feishu: invalid reply context type %T", rctx)
+	}
+	if rc.messageID == "" {
+		return fmt.Errorf("feishu: messageID is empty, cannot reply")
 	}
 
 	msgType, msgBody := buildReplyContent(content)
@@ -274,6 +291,9 @@ func (p *Platform) Send(ctx context.Context, rctx any, content string) error {
 	}
 
 	if rc.chatID == "" {
+		if rc.messageID != "" {
+			return p.Reply(ctx, rctx, content)
+		}
 		return fmt.Errorf("feishu: chatID is empty, cannot send new message")
 	}
 
@@ -464,8 +484,10 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) {
 	}
 
 	chatID := ""
+	messageID := ""
 	if event.Event.Context != nil {
 		chatID = event.Event.Context.OpenChatID
+		messageID = event.Event.Context.OpenMessageID
 	}
 
 	// Extract callback data from button value
@@ -475,10 +497,10 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) {
 		return
 	}
 
-	slog.Debug("feishu: card action", "user", userID, "data", data, "chat", chatID)
+	slog.Debug("feishu: card action", "user", userID, "data", data, "chat", chatID, "message", messageID)
 
 	sessionKey := fmt.Sprintf("feishu:%s:%s", chatID, userID)
-	rctx := replyContext{chatID: chatID}
+	rctx := replyContext{messageID: messageID, chatID: chatID}
 
 	// Route as a regular text message to the engine
 	p.handler(p, &core.Message{
@@ -495,11 +517,27 @@ func (p *Platform) SendWithButtons(ctx context.Context, rctx any, content string
 		return fmt.Errorf("feishu: invalid reply context type %T", rctx)
 	}
 
-	if rc.chatID == "" {
-		return fmt.Errorf("feishu: chatID is empty, cannot send card")
-	}
-
 	cardJSON := buildCardWithButtons(content, buttons)
+
+	if rc.chatID == "" {
+		if rc.messageID == "" {
+			return fmt.Errorf("feishu: chatID is empty, cannot send card")
+		}
+		resp, err := p.client.Im.Message.Reply(ctx, larkim.NewReplyMessageReqBuilder().
+			MessageId(rc.messageID).
+			Body(larkim.NewReplyMessageReqBodyBuilder().
+				MsgType(larkim.MsgTypeInteractive).
+				Content(cardJSON).
+				Build()).
+			Build())
+		if err != nil {
+			return fmt.Errorf("feishu: sendWithButtons reply api call: %w", err)
+		}
+		if !resp.Success() {
+			return fmt.Errorf("feishu: sendWithButtons reply failed code=%d msg=%s", resp.Code, resp.Msg)
+		}
+		return nil
+	}
 
 	resp, err := p.client.Im.Message.Create(ctx, larkim.NewCreateMessageReqBuilder().
 		ReceiveIdType(larkim.ReceiveIdTypeChatId).
