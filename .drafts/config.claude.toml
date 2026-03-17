@@ -1,0 +1,66 @@
+# cc-connect Claude 配置
+# 独立进程、独立 data_dir、独立机器人
+
+data_dir = "/Users/user/.cc-connect/claude-draft"
+language = "zh"
+
+[log]
+level = "info"
+
+[display]
+thinking_max_len = 300
+tool_max_len = 500
+
+[speech]
+enabled = false
+provider = ""
+language = ""
+
+[speech.openai]
+api_key = ""
+base_url = ""
+model = ""
+
+[speech.groq]
+api_key = ""
+model = ""
+
+[[projects]]
+name = "workspace"
+
+[projects.agent]
+type = "claudecode"
+
+[projects.agent.options]
+work_dir = "/Users/user/workSpec/tempDocs"
+base_dir = "/Users/user/workSpec"
+mode = "default"
+allowed_tools = ["Read", "Grep", "Glob", "Bash"]
+
+[[projects.agent.targets]]
+name = "tempDocs"
+work_dir = "/Users/user/workSpec/tempDocs"
+
+[[projects.agent.targets]]
+name = "ssp_projects"
+work_dir = "/Users/user/workSpec/ssp_projects"
+
+[[projects.agent.targets]]
+name = "html/app-planner"
+work_dir = "/Users/user/workSpec/html/app-planner"
+
+[[projects.agent.targets]]
+name = "html/AppNest"
+work_dir = "/Users/user/workSpec/html/AppNest"
+
+[[projects.agent.targets]]
+name = "html/medrental-system"
+work_dir = "/Users/user/workSpec/html/medrental-system"
+
+[[projects.platforms]]
+type = "feishu"
+
+[projects.platforms.options]
+app_id = "cli_a92c0147e4789bc8"
+app_secret = "1YNzQVvWTegnlZpZFg14FKsnCAYxm4wt"
+reaction_emoji = "OnIt"
