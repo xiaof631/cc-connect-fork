@@ -20,11 +20,13 @@ import (
 )
 
 const (
-	acpProtocolVersion = "2024-11-05"
+	acpProtocolVersion = 1
 	defaultPort        = 8090
 	maxPortTries       = 20
 	connectRetries     = 10
 	connectInterval    = 500 * time.Millisecond
+	promptIdleTimeout  = 300 * time.Second
+	promptPollInterval = 2 * time.Second
 )
 
 // iflowSession manages an ACP WebSocket connection to iFlow CLI.
@@ -43,9 +45,23 @@ type iflowSession struct {
 	alive      atomic.Bool
 	nextID     atomic.Int64
 	pendingMu  sync.Mutex
-	pending    map[int64]chan json.RawMessage
+	pending    map[int64]chan rpcResponse
 	yoloMode   bool
 	sessionEnv []string
+	promptMu   sync.Mutex
+	promptID   int64
+	promptSeen time.Time
+}
+
+type rpcResponse struct {
+	result json.RawMessage
+	err    error
+}
+
+type rpcError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
 }
 
 func newIFlowSession(ctx context.Context, cmd, workDir, model, mode, resumeID string, sessionEnv []string) (core.AgentSession, error) {
@@ -65,7 +81,7 @@ func newIFlowSession(ctx context.Context, cmd, workDir, model, mode, resumeID st
 		events:     make(chan core.Event, 64),
 		ctx:        sessionCtx,
 		cancel:     cancel,
-		pending:    make(map[int64]chan json.RawMessage),
+		pending:    make(map[int64]chan rpcResponse),
 		yoloMode:   mode == "yolo",
 		sessionEnv: sessionEnv,
 	}
@@ -129,15 +145,12 @@ func newIFlowSession(ctx context.Context, cmd, workDir, model, mode, resumeID st
 		return nil, fmt.Errorf("iflow: initialize: %w", err)
 	}
 
-	sid := resumeID
-	if sid == "" {
-		sid, err = s.newOrLoadSession(absWorkDir)
-		if err != nil {
-			s.Close()
-			return nil, fmt.Errorf("iflow: session setup: %w", err)
-		}
-		s.sessionID.Store(sid)
+	sid, err := s.newOrLoadSession(absWorkDir)
+	if err != nil {
+		s.Close()
+		return nil, fmt.Errorf("iflow: session setup: %w", err)
 	}
+	s.sessionID.Store(sid)
 
 	slog.Debug("iflowSession: ready", "sessionId", sid, "port", port)
 	return s, nil
@@ -161,6 +174,109 @@ func (s *iflowSession) nextRequestID() int64 {
 	return s.nextID.Add(1)
 }
 
+func (s *iflowSession) startPrompt(id int64) {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	s.promptID = id
+	s.promptSeen = time.Now()
+}
+
+func (s *iflowSession) touchPrompt(id int64) {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	if s.promptID != id {
+		return
+	}
+	s.promptSeen = time.Now()
+}
+
+func (s *iflowSession) touchActivePrompt() {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	if s.promptID == 0 {
+		return
+	}
+	s.promptSeen = time.Now()
+}
+
+func (s *iflowSession) clearPrompt(id int64) {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	if s.promptID != id {
+		return
+	}
+	s.promptID = 0
+	s.promptSeen = time.Time{}
+}
+
+func (s *iflowSession) promptTimedOut(id int64, now time.Time) bool {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	if s.promptID != id || s.promptSeen.IsZero() {
+		return false
+	}
+	return now.Sub(s.promptSeen) > promptIdleTimeout
+}
+
+func formatRPCError(errObj *rpcError) error {
+	if errObj == nil {
+		return nil
+	}
+	msg := errObj.Message
+	if len(errObj.Data) == 0 || string(errObj.Data) == "null" {
+		return fmt.Errorf("%s", msg)
+	}
+
+	var detailObj struct {
+		Details string `json:"details"`
+	}
+	if err := json.Unmarshal(errObj.Data, &detailObj); err == nil && detailObj.Details != "" {
+		return fmt.Errorf("%s: %s", msg, detailObj.Details)
+	}
+	return fmt.Errorf("%s: %s", msg, string(errObj.Data))
+}
+
+func initializeParams() map[string]any {
+	return map[string]any{
+		"protocolVersion": acpProtocolVersion,
+		"clientCapabilities": map[string]any{
+			"fs": map[string]any{
+				"readTextFile":  true,
+				"writeTextFile": true,
+			},
+			"terminal": true,
+		},
+	}
+}
+
+func sessionLoadParams(absDir, sessionID string) map[string]any {
+	return map[string]any{
+		"sessionId":  sessionID,
+		"cwd":        absDir,
+		"mcpServers": []any{},
+	}
+}
+
+func sessionNewParams(absDir string) map[string]any {
+	return map[string]any{
+		"cwd":        absDir,
+		"mcpServers": []any{},
+	}
+}
+
+func parseSessionIDResponse(method string, resp json.RawMessage) (string, error) {
+	var out struct {
+		SessionId string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(resp, &out); err != nil {
+		return "", fmt.Errorf("parse %s: %w", method, err)
+	}
+	if out.SessionId == "" {
+		return "", fmt.Errorf("%s returned empty sessionId", method)
+	}
+	return out.SessionId, nil
+}
+
 func (s *iflowSession) call(method string, params any) (json.RawMessage, error) {
 	id := s.nextRequestID()
 	req := map[string]any{
@@ -169,7 +285,7 @@ func (s *iflowSession) call(method string, params any) (json.RawMessage, error) 
 		"method":  method,
 		"params":  params,
 	}
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan rpcResponse, 1)
 	s.pendingMu.Lock()
 	s.pending[id] = ch
 	s.pendingMu.Unlock()
@@ -192,7 +308,7 @@ func (s *iflowSession) call(method string, params any) (json.RawMessage, error) 
 
 	select {
 	case resp := <-ch:
-		return resp, nil
+		return resp.result, resp.err
 	case <-s.ctx.Done():
 		return nil, s.ctx.Err()
 	case <-time.After(120 * time.Second):
@@ -201,51 +317,32 @@ func (s *iflowSession) call(method string, params any) (json.RawMessage, error) 
 }
 
 func (s *iflowSession) initialize() error {
-	params := map[string]any{
-		"protocolVersion": acpProtocolVersion,
-		"capabilities": map[string]any{
-			"fs": map[string]any{
-				"readTextFile":  true,
-				"writeTextFile": true,
-			},
-			"terminal": true,
-		},
-	}
-	_, err := s.call("initialize", params)
+	_, err := s.call("initialize", initializeParams())
 	return err
 }
 
+func (s *iflowSession) currentSessionID() string {
+	v, _ := s.sessionID.Load().(string)
+	return v
+}
+
 func (s *iflowSession) newOrLoadSession(absDir string) (string, error) {
-	resumeID := s.sessionID.Load().(string)
+	resumeID := s.currentSessionID()
 	if resumeID != "" {
-		resp, err := s.call("session/load", map[string]any{"sessionId": resumeID})
+		resp, err := s.call("session/load", sessionLoadParams(absDir, resumeID))
 		if err == nil && len(resp) > 0 {
-			var out struct {
-				SessionId string `json:"sessionId"`
-			}
-			if json.Unmarshal(resp, &out) == nil && out.SessionId != "" {
-				return out.SessionId, nil
+			sid, parseErr := parseSessionIDResponse("session/load", resp)
+			if parseErr == nil {
+				return sid, nil
 			}
 		}
 	}
 
-	resp, err := s.call("session/new", map[string]any{
-		"directory":  absDir,
-		"mcpServers": []any{},
-	})
+	resp, err := s.call("session/new", sessionNewParams(absDir))
 	if err != nil {
 		return "", err
 	}
-	var out struct {
-		SessionId string `json:"sessionId"`
-	}
-	if err := json.Unmarshal(resp, &out); err != nil {
-		return "", fmt.Errorf("parse session/new: %w", err)
-	}
-	if out.SessionId == "" {
-		return "", fmt.Errorf("session/new returned empty sessionId")
-	}
-	return out.SessionId, nil
+	return parseSessionIDResponse("session/new", resp)
 }
 
 func (s *iflowSession) Send(prompt string, images []core.ImageAttachment) error {
@@ -256,7 +353,7 @@ func (s *iflowSession) Send(prompt string, images []core.ImageAttachment) error 
 		return fmt.Errorf("session is closed")
 	}
 
-	sid := s.sessionID.Load().(string)
+	sid := s.currentSessionID()
 	if sid == "" {
 		return fmt.Errorf("no session id")
 	}
@@ -269,7 +366,7 @@ func (s *iflowSession) Send(prompt string, images []core.ImageAttachment) error 
 		"prompt":    promptBlocks,
 	}
 
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan rpcResponse, 1)
 	id := s.nextRequestID()
 	req := map[string]any{
 		"jsonrpc": "2.0",
@@ -280,9 +377,11 @@ func (s *iflowSession) Send(prompt string, images []core.ImageAttachment) error 
 	s.pendingMu.Lock()
 	s.pending[id] = ch
 	s.pendingMu.Unlock()
+	s.startPrompt(id)
 
 	body, err := json.Marshal(req)
 	if err != nil {
+		s.clearPrompt(id)
 		return err
 	}
 	s.connMu.Lock()
@@ -292,6 +391,7 @@ func (s *iflowSession) Send(prompt string, images []core.ImageAttachment) error 
 		s.pendingMu.Lock()
 		delete(s.pending, id)
 		s.pendingMu.Unlock()
+		s.clearPrompt(id)
 		return err
 	}
 
@@ -300,13 +400,27 @@ func (s *iflowSession) Send(prompt string, images []core.ImageAttachment) error 
 			s.pendingMu.Lock()
 			delete(s.pending, id)
 			s.pendingMu.Unlock()
+			s.clearPrompt(id)
 		}()
-		select {
-		case resp := <-ch:
-			s.handlePromptResponse(resp)
-		case <-s.ctx.Done():
-		case <-time.After(300 * time.Second):
-			s.events <- core.Event{Type: core.EventError, Error: fmt.Errorf("session/prompt timeout")}
+		ticker := time.NewTicker(promptPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case resp := <-ch:
+				if resp.err != nil {
+					s.events <- core.Event{Type: core.EventError, Error: resp.err}
+					return
+				}
+				s.handlePromptResponse(resp.result)
+				return
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+				if s.promptTimedOut(id, time.Now()) {
+					s.events <- core.Event{Type: core.EventError, Error: fmt.Errorf("session/prompt timeout")}
+					return
+				}
+			}
 		}
 	}()
 	return nil
@@ -340,13 +454,10 @@ func (s *iflowSession) readLoop() {
 
 		var msg struct {
 			ID     *float64        `json:"id"`
-			Method string         `json:"method"`
-			Params map[string]any `json:"params"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
 			Result json.RawMessage `json:"result"`
-			Error  *struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
+			Error  *rpcError       `json:"error"`
 		}
 		if json.Unmarshal(data, &msg) != nil {
 			continue
@@ -354,20 +465,23 @@ func (s *iflowSession) readLoop() {
 
 		if msg.ID != nil {
 			id := int64(*msg.ID)
+			s.touchPrompt(id)
 			s.pendingMu.Lock()
 			ch, ok := s.pending[id]
 			s.pendingMu.Unlock()
 			if ok {
-				if msg.Error != nil {
-					s.events <- core.Event{Type: core.EventError, Error: fmt.Errorf("%s", msg.Error.Message)}
-				}
 				select {
-				case ch <- msg.Result:
+				case ch <- rpcResponse{
+					result: msg.Result,
+					err:    formatRPCError(msg.Error),
+				}:
 				default:
 				}
 			}
 			continue
 		}
+
+		s.touchActivePrompt()
 
 		if msg.Method == "session/update" && msg.Params != nil {
 			s.handleSessionUpdate(msg.Params)
@@ -469,8 +583,7 @@ func (s *iflowSession) RespondPermission(requestID string, result core.Permissio
 func (s *iflowSession) Events() <-chan core.Event { return s.events }
 
 func (s *iflowSession) CurrentSessionID() string {
-	v, _ := s.sessionID.Load().(string)
-	return v
+	return s.currentSessionID()
 }
 
 func (s *iflowSession) Alive() bool { return s.alive.Load() }

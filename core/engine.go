@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +17,8 @@ import (
 )
 
 const maxPlatformMessageLen = 4000
+
+var leadingImageMarkerPattern = regexp.MustCompile(`(?i)^\s*(?:\[image\s*#\d+\]\s*)+`)
 
 const (
 	defaultThinkingMaxLen = 300
@@ -227,17 +231,18 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	}
 
 	content := strings.TrimSpace(msg.Content)
+	controlText := stripLeadingImageMarkers(content)
 	if content == "" && len(msg.Images) == 0 {
 		return
 	}
 
-	if len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
-		e.handleCommand(p, msg, content)
+	if strings.HasPrefix(controlText, "/") {
+		e.handleCommand(p, msg, controlText)
 		return
 	}
 
 	// Permission responses bypass the session lock
-	if e.handlePendingPermission(p, msg, content) {
+	if e.handlePendingPermission(p, msg, controlText) {
 		return
 	}
 
@@ -254,6 +259,11 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	)
 
 	go e.processInteractiveMessage(p, msg, session)
+}
+
+func stripLeadingImageMarkers(s string) string {
+	s = leadingImageMarkerPattern.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -688,6 +698,137 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) {
 	}
 }
 
+type listedSession struct {
+	switchID     string
+	displayID    string
+	summary      string
+	messageCount int
+	modifiedAt   time.Time
+	active       bool
+	status       string
+}
+
+func findLocalSessionByPrefix(sessions []*Session, prefix string) *Session {
+	for _, s := range sessions {
+		if s.ID == prefix || s.Name == prefix {
+			return s
+		}
+	}
+	for _, s := range sessions {
+		if strings.HasPrefix(s.ID, prefix) {
+			return s
+		}
+	}
+	return nil
+}
+
+func findLocalSessionByAgentID(sessions []*Session, agentSessionID string) *Session {
+	for _, s := range sessions {
+		if s.AgentSessionID == agentSessionID {
+			return s
+		}
+	}
+	return nil
+}
+
+func (e *Engine) localSessionStatus(s *Session) string {
+	if s.AgentSessionID == "" {
+		switch e.i18n.CurrentLang() {
+		case LangChinese:
+			return "本地/未启动"
+		case LangTraditionalChinese:
+			return "本地/未啟動"
+		case LangJapanese:
+			return "ローカル/未開始"
+		case LangSpanish:
+			return "local/nueva"
+		default:
+			return "local/new"
+		}
+	}
+	switch e.i18n.CurrentLang() {
+	case LangChinese:
+		return "本地"
+	case LangTraditionalChinese:
+		return "本地"
+	case LangJapanese:
+		return "ローカル"
+	case LangSpanish:
+		return "local"
+	default:
+		return "local"
+	}
+}
+
+func (e *Engine) collectListedSessions(sessionKey string, agentSessions []AgentSessionInfo) []listedSession {
+	localSessions := e.sessions.ListSessions(sessionKey)
+	activeLocalID := e.sessions.ActiveSessionID(sessionKey)
+	activeAgentID := ""
+	for _, s := range localSessions {
+		if s.ID == activeLocalID {
+			activeAgentID = s.AgentSessionID
+			break
+		}
+	}
+
+	agentIDs := make(map[string]bool, len(agentSessions))
+	entries := make([]listedSession, 0, len(agentSessions)+len(localSessions))
+
+	for _, s := range localSessions {
+		if s.AgentSessionID != "" {
+			continue
+		}
+		entries = append(entries, listedSession{
+			switchID:     s.ID,
+			displayID:    s.ID,
+			summary:      s.Name,
+			messageCount: len(s.History),
+			modifiedAt:   s.UpdatedAt,
+			active:       s.ID == activeLocalID,
+			status:       e.localSessionStatus(s),
+		})
+	}
+
+	for _, s := range agentSessions {
+		agentIDs[s.ID] = true
+		entries = append(entries, listedSession{
+			switchID:     s.ID,
+			displayID:    s.ID,
+			summary:      s.Summary,
+			messageCount: s.MessageCount,
+			modifiedAt:   s.ModifiedAt,
+			active:       s.ID == activeAgentID,
+		})
+	}
+
+	for _, s := range localSessions {
+		if s.AgentSessionID == "" || agentIDs[s.AgentSessionID] {
+			continue
+		}
+		entries = append(entries, listedSession{
+			switchID:     s.ID,
+			displayID:    s.ID,
+			summary:      s.Name,
+			messageCount: len(s.History),
+			modifiedAt:   s.UpdatedAt,
+			active:       s.ID == activeLocalID,
+			status:       e.localSessionStatus(s),
+		})
+	}
+
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].active != entries[j].active {
+			return entries[i].active
+		}
+		if !entries[i].modifiedAt.Equal(entries[j].modifiedAt) {
+			return entries[i].modifiedAt.After(entries[j].modifiedAt)
+		}
+		return entries[i].switchID < entries[j].switchID
+	})
+
+	return entries
+}
+
 func (e *Engine) cmdNew(p Platform, msg *Message, args []string) {
 	e.cleanupInteractiveState(msg.SessionKey)
 	name := "session"
@@ -695,75 +836,106 @@ func (e *Engine) cmdNew(p Platform, msg *Message, args []string) {
 		name = strings.Join(args, " ")
 	}
 	s := e.sessions.NewSession(msg.SessionKey, name)
-	e.reply(p, msg.ReplyCtx,
-		fmt.Sprintf("✅ New session created: %s (id: %s)", s.Name, s.ID))
+	state := e.getOrCreateInteractiveState(msg.SessionKey, p, msg.ReplyCtx, s)
+	if state != nil && state.agentSession != nil {
+		if agentSessionID := state.agentSession.CurrentSessionID(); agentSessionID != "" {
+			s.AgentSessionID = agentSessionID
+			e.sessions.Save()
+		}
+	}
+
+	reply := fmt.Sprintf("✅ New session created: %s (id: %s)", s.Name, s.ID)
+	if s.AgentSessionID == "" {
+		switch e.i18n.CurrentLang() {
+		case LangChinese:
+			reply += "\n后端会话尚未初始化，将在第一条消息时创建。"
+		case LangTraditionalChinese:
+			reply += "\n後端會話尚未初始化，將在第一條訊息時建立。"
+		case LangJapanese:
+			reply += "\nバックエンドセッションは未初期化で、最初のメッセージ時に作成されます。"
+		case LangSpanish:
+			reply += "\nLa sesion de backend aun no esta inicializada; se creara con el primer mensaje."
+		default:
+			reply += "\nBackend session is not initialized yet; it will be created on the first message."
+		}
+	}
+	e.reply(p, msg.ReplyCtx, reply)
 }
 
 func (e *Engine) cmdList(p Platform, msg *Message) {
 	agentSessions, err := e.agent.ListSessions(e.ctx)
-	if err != nil {
-		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgListError), err))
-		return
-	}
-	if len(agentSessions) == 0 {
+	entries := e.collectListedSessions(msg.SessionKey, agentSessions)
+	if len(entries) == 0 {
+		if err != nil {
+			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgListError), err))
+			return
+		}
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgListEmpty))
 		return
 	}
 
 	agentName := e.agent.Name()
-	activeSession := e.sessions.GetOrCreateActive(msg.SessionKey)
-	activeAgentID := activeSession.AgentSessionID
 
 	limit := 20
-	if len(agentSessions) < limit {
-		limit = len(agentSessions)
+	if len(entries) < limit {
+		limit = len(entries)
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf(e.i18n.T(MsgListTitle), agentName, len(agentSessions)))
+	sb.WriteString(fmt.Sprintf(e.i18n.T(MsgListTitle), agentName, len(entries)))
 	for i := 0; i < limit; i++ {
-		s := agentSessions[i]
+		s := entries[i]
 		marker := "◻"
-		if s.ID == activeAgentID {
+		if s.active {
 			marker = "▶"
 		}
-		shortID := s.ID
+		shortID := s.displayID
 		if len(shortID) > 12 {
 			shortID = shortID[:12]
 		}
-		summary := s.Summary
+		summary := s.summary
 		if summary == "" {
 			summary = "(empty)"
 		}
-		sb.WriteString(fmt.Sprintf("%s `%s` · %s · **%d** msgs · %s\n",
-			marker, shortID, summary, s.MessageCount, s.ModifiedAt.Format("01-02 15:04")))
+		line := fmt.Sprintf("%s `%s` · %s · **%d** msgs · %s",
+			marker, shortID, summary, s.messageCount, s.modifiedAt.Format("01-02 15:04"))
+		if s.status != "" {
+			line += fmt.Sprintf(" · _%s_", s.status)
+		}
+		sb.WriteString(line + "\n")
 	}
-	if len(agentSessions) > limit {
-		sb.WriteString(fmt.Sprintf(e.i18n.T(MsgListMore), len(agentSessions)-limit))
+	if len(entries) > limit {
+		sb.WriteString(fmt.Sprintf(e.i18n.T(MsgListMore), len(entries)-limit))
+	}
+	if err != nil {
+		sb.WriteString(fmt.Sprintf("\n⚠ backend session list unavailable: %v\n", err))
 	}
 
 	// If platform supports inline buttons, send session list with switch buttons
 	if bs, ok := p.(InlineButtonSender); ok {
 		var buttons [][]ButtonOption
 		for i := 0; i < limit; i++ {
-			s := agentSessions[i]
-			if s.ID == activeAgentID {
+			s := entries[i]
+			if s.active {
 				continue // skip current active session
 			}
-			shortID := s.ID
+			shortID := s.displayID
 			if len(shortID) > 12 {
 				shortID = shortID[:12]
 			}
-			summary := s.Summary
+			summary := s.summary
 			if summary == "" {
 				summary = "(empty)"
 			}
 			label := fmt.Sprintf("%s · %s", shortID, summary)
+			if s.status != "" {
+				label += " · " + s.status
+			}
 			if len(label) > 40 {
 				label = label[:40] + "…"
 			}
 			buttons = append(buttons, []ButtonOption{
-				{Text: label, Data: "/switch " + s.ID},
+				{Text: label, Data: "/switch " + s.switchID},
 			})
 		}
 		if len(buttons) > 0 {
@@ -784,6 +956,28 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 		return
 	}
 	prefix := strings.TrimSpace(args[0])
+	localSessions := e.sessions.ListSessions(msg.SessionKey)
+
+	if matchedLocal := findLocalSessionByPrefix(localSessions, prefix); matchedLocal != nil {
+		e.cleanupInteractiveState(msg.SessionKey)
+		if _, err := e.sessions.SwitchSession(msg.SessionKey, matchedLocal.ID); err != nil {
+			e.reply(p, msg.ReplyCtx, fmt.Sprintf("❌ %v", err))
+			return
+		}
+
+		shortID := matchedLocal.ID
+		if len(shortID) > 12 {
+			shortID = shortID[:12]
+		}
+		summary := matchedLocal.Name
+		if summary == "" {
+			summary = "(empty)"
+		}
+		status := e.localSessionStatus(matchedLocal)
+		e.reply(p, msg.ReplyCtx,
+			fmt.Sprintf("✅ Switched to: %s (%s, %s)", summary, shortID, status))
+		return
+	}
 
 	agentSessions, err := e.agent.ListSessions(e.ctx)
 	if err != nil {
@@ -803,11 +997,25 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 		return
 	}
 
+	if local := findLocalSessionByAgentID(localSessions, matched.ID); local != nil {
+		e.cleanupInteractiveState(msg.SessionKey)
+		if _, err := e.sessions.SwitchSession(msg.SessionKey, local.ID); err != nil {
+			e.reply(p, msg.ReplyCtx, fmt.Sprintf("❌ %v", err))
+			return
+		}
+		shortID := matched.ID
+		if len(shortID) > 12 {
+			shortID = shortID[:12]
+		}
+		e.reply(p, msg.ReplyCtx,
+			fmt.Sprintf("✅ Switched to: %s (%s, %d msgs)", matched.Summary, shortID, matched.MessageCount))
+		return
+	}
+
 	e.cleanupInteractiveState(msg.SessionKey)
 
-	session := e.sessions.GetOrCreateActive(msg.SessionKey)
+	session := e.sessions.NewSession(msg.SessionKey, matched.Summary)
 	session.AgentSessionID = matched.ID
-	session.Name = matched.Summary
 	session.ClearHistory()
 	e.sessions.Save()
 
